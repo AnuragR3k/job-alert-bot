@@ -15,8 +15,11 @@ Hourly job discovery with a rolling **12-hour lookback**, focused on **fresher /
 | Lever | Public posting API for selected companies | None |
 | Greenhouse | Public job board API for selected companies (incl. **a16z**) | None |
 | Y Combinator | Jobs page with embedded job JSON | None |
+| Wellfound | `__NEXT_DATA__` Apollo job cache | None |
+| Work at a Startup | Inertia `data-page` JSON | None |
+| HN "Who is hiring" | Public Firebase API for thread comments | None |
 
-Lever/Greenhouse company slugs are configurable in `config.py`. Naukri, Internshala, Indeed and Talent.com were checked but don't expose reliable posting timestamps in their public HTML, so they are not included.
+Lever/Greenhouse company slugs and the HN thread ID are configurable in `config.py`. Work at a Startup doesn't publish post times, so its jobs are deduplicated instead of time-filtered. Naukri, Internshala, Indeed and Talent.com were checked but don't expose reliable posting timestamps in their public HTML. **Himalayas is Cloudflare-blocked for non-browser clients** — it loads in a real browser but returns 403 to the backend, so it is not included.
 
 Each job is deduplicated in SQLite (`data/jobs.db`), so you only get each posting once.
 

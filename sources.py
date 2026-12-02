@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html as html_lib
+import json
 import re
 import time
 from datetime import datetime, timezone
@@ -436,6 +437,132 @@ def fetch_yc(now: datetime) -> list[dict]:
     return jobs
 
 
+def fetch_wellfound(now: datetime) -> list[dict]:
+    """Wellfound serves its Apollo job cache inside __NEXT_DATA__."""
+    jobs: list[dict] = []
+    try:
+        page = requests.get(
+            config.WELLFOUND_URL, headers={"User-Agent": config.USER_AGENT},
+            timeout=20,
+        ).text
+        match = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', page, re.S)
+        if not match:
+            _log("Wellfound: no __NEXT_DATA__ found")
+            return jobs
+        data = json.loads(match.group(1))["props"]["pageProps"]["apolloState"]["data"]
+    except (requests.RequestException, ValueError, KeyError) as exc:
+        _log(f"Wellfound request failed: {exc}")
+        return jobs
+
+    for value in data.values():
+        if not isinstance(value, dict) or value.get("__typename") != "JobListing":
+            continue
+        title = _clean(value.get("title", ""))
+        live = value.get("liveStartAt")
+        if not title or not live:
+            continue
+        posted_dt = datetime.fromtimestamp(live, tz=timezone.utc)
+        if not within_lookback(posted_dt, config.LOOKBACK_HOURS, now):
+            continue
+        if not is_fresher(title) or not is_tech(title):
+            continue
+        locations = ", ".join(value.get("locationNames") or [])
+        if not (value.get("remote") or is_remote_or_global(locations)):
+            continue
+        startup = data.get((value.get("startup") or {}).get("__ref", ""), {})
+        company = _clean(startup.get("name", "")) or "Startup"
+        hours = (now - posted_dt).total_seconds() / 3600
+        slug = value.get("slug", "")
+        url = f"https://wellfound.com/jobs/{value.get('id')}/{slug}" if slug else \
+              f"https://wellfound.com/jobs/{value.get('id')}"
+        jobs.append(_job("wf:" + str(value.get("id") or url), title, company,
+                         locations or "Remote", f"{hours:.1f}h ago", hours,
+                         url, "Wellfound"))
+    _log(f"Wellfound: {len(jobs)} candidate jobs")
+    return jobs
+
+
+def fetch_was(now: datetime) -> list[dict]:
+    """Work at a Startup embeds an Inertia data-page JSON blob. No post times,
+    so dedupe does the work: each job is only alerted once."""
+    jobs: list[dict] = []
+    try:
+        page = requests.get(
+            config.WAS_URL,
+            headers={"User-Agent": config.USER_AGENT, "Accept": "text/html"},
+            timeout=20,
+        ).text
+        match = re.search(r'<div data-page="([^"]+)"', page)
+        if not match:
+            _log("Work at a Startup: no data-page found")
+            return jobs
+        payload = json.loads(html_lib.unescape(match.group(1)))
+    except (requests.RequestException, ValueError, KeyError) as exc:
+        _log(f"Work at a Startup request failed: {exc}")
+        return jobs
+
+    for item in payload.get("props", {}).get("jobs", []):
+        title = _clean(item.get("title", ""))
+        if not title or not is_fresher(title) or not is_tech(title):
+            continue
+        location = _clean(item.get("location", ""))
+        if not is_remote_or_global(location):
+            continue
+        url = item.get("applyUrl", "")
+        jobs.append(_job("was:" + str(item.get("id") or url), title,
+                         _clean(item.get("companyName", "")), location or "Remote",
+                         "recent", 0.0, url, "WorkAtStartup"))
+    _log(f"Work at a Startup: {len(jobs)} candidate jobs")
+    return jobs
+
+
+def fetch_hn_hiring(now: datetime) -> list[dict]:
+    """HN 'Who is hiring' thread via the public Firebase API."""
+    jobs: list[dict] = []
+    base = "https://hacker-news.firebaseio.com/v0"
+    try:
+        thread = requests.get(
+            f"{base}/item/{config.HN_HIRING_THREAD_ID}.json", timeout=20
+        ).json()
+        kids = thread.get("kids", [])[-config.HN_MAX_COMMENTS:]
+    except (requests.RequestException, ValueError) as exc:
+        _log(f"HN hiring thread failed: {exc}")
+        return jobs
+
+    for comment_id in kids:
+        try:
+            item = requests.get(f"{base}/item/{comment_id}.json", timeout=15).json()
+        except (requests.RequestException, ValueError):
+            continue
+        if not item or item.get("deleted") or item.get("dead"):
+            continue
+        posted_dt = datetime.fromtimestamp(item.get("time", 0), tz=timezone.utc)
+        if not within_lookback(posted_dt, config.LOOKBACK_HOURS, now):
+            continue
+        text = html_lib.unescape(
+            re.sub(r"<[^>]+>", " ", item.get("text", ""))
+        )
+        text = re.sub(r"\s+", " ", text).strip()
+        if not re.search(r"\b(hiring|we.re hiring|looking for|open roles?|join us)\b",
+                         text, re.I):
+            continue
+        if not re.search(r"engineer|developer|sde|software|security|intern|\bai\b|\bml\b|data",
+                         text, re.I):
+            continue
+        first_line = text.split("\n")[0][:160]
+        if re.search(r"senior|staff|principal|\blead\b|\d\+?\s*years", first_line, re.I):
+            continue
+        if not is_remote_or_global(text[:500]):
+            continue
+        hours = (now - posted_dt).total_seconds() / 3600
+        url = f"https://news.ycombinator.com/item?id={comment_id}"
+        jobs.append(_job("hn:" + str(comment_id), first_line, "HN hiring thread",
+                         "See post", f"{hours:.1f}h ago", hours, url, "HN-hiring"))
+        time.sleep(0.05)
+    _log(f"HN hiring: {len(jobs)} candidate jobs")
+    return jobs
+
+
 def collect(now: datetime) -> list[dict]:
     collected: list[dict] = []
     for name, fn in (
@@ -448,6 +575,9 @@ def collect(now: datetime) -> list[dict]:
         ("Lever", fetch_lever),
         ("Greenhouse", fetch_greenhouse),
         ("YC", fetch_yc),
+        ("Wellfound", fetch_wellfound),
+        ("WorkAtStartup", fetch_was),
+        ("HN-hiring", fetch_hn_hiring),
     ):
         try:
             collected.extend(fn(now))

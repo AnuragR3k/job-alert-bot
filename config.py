@@ -88,3 +88,7 @@ WWR_QUERIES = ["developer", "engineer", "security", "software"]
 LEVER_COMPANIES = ["spotify", "dropbox", "reddit", "canonical"]
 GREENHOUSE_COMPANIES = ["greenhouse", "stripe", "databricks", "cloudflare", "a16z"]
 YC_URLS = ["https://www.ycombinator.com/jobs"]
+WELLFOUND_URL = "https://wellfound.com/jobs"
+WAS_URL = "https://www.workatastartup.com/jobs"
+HN_HIRING_THREAD_ID = 50716606
+HN_MAX_COMMENTS = 50
